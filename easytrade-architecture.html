@@ -1,0 +1,433 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>How Easytrade Runs on Kubernetes (on one EC2 node)</title>
+<style>
+  :root{
+    --bg:#eef1f5; --panel:#ffffff; --ink:#0f172a; --muted:#5b6472;
+    --line:#d3d9e2; --shadow:0 1px 2px rgba(15,23,42,.06),0 8px 24px rgba(15,23,42,.06);
+    --host:#c2620a; --host-bg:#fff6ec; --host-line:#f0c89a;
+    --k3s:#1d4ed8; --k3s-bg:#eef4ff; --k3s-line:#c3d6fb;
+    --ns:#7c3aed; --ns-bg:#f5f1fe; --ns-line:#dccdfb;
+    --edge:#0d9488; --core:#2563eb; --demo:#e11d48; --data:#b45309;
+    --edge-bg:#e9faf6; --core-bg:#eaf1fe; --demo-bg:#fdecf0; --data-bg:#fdf3e5;
+    --chip:#eef2f7;
+  }
+  html[data-theme="dark"]{
+    --bg:#0b1020; --panel:#121a2e; --ink:#e8edf6; --muted:#9aa6b8;
+    --line:#28324a; --shadow:0 1px 2px rgba(0,0,0,.4),0 10px 30px rgba(0,0,0,.35);
+    --host-bg:#241706; --host-line:#5c3c12;
+    --k3s-bg:#0f1c39; --k3s-line:#26406f;
+    --ns-bg:#1a1338; --ns-line:#3b2c6b;
+    --edge-bg:#08221f; --core-bg:#0d1c3b; --demo-bg:#2a0e18; --data-bg:#2a1c07;
+    --chip:#1b2438;
+  }
+  *{box-sizing:border-box}
+  body{margin:0;background:var(--bg);color:var(--ink);
+    font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Helvetica,Arial,sans-serif;
+    line-height:1.5;-webkit-font-smoothing:antialiased;}
+  .wrap{max-width:1180px;margin:0 auto;padding:24px 20px 64px;}
+  header.top{display:flex;flex-wrap:wrap;align-items:flex-end;justify-content:space-between;gap:12px;margin-bottom:6px;}
+  h1{font-size:1.5rem;margin:0;letter-spacing:-.01em;}
+  .sub{color:var(--muted);font-size:.95rem;margin:4px 0 0;max-width:60ch;}
+  .controls{display:flex;gap:8px;flex-wrap:wrap;}
+  button.ctl{border:1px solid var(--line);background:var(--panel);color:var(--ink);
+    padding:8px 12px;border-radius:9px;font-size:.85rem;cursor:pointer;box-shadow:var(--shadow);}
+  button.ctl:hover{border-color:var(--core);}
+  button.ctl[aria-pressed="true"]{background:var(--core);color:#fff;border-color:var(--core);}
+
+  .layout{display:grid;grid-template-columns:1fr 320px;gap:18px;margin-top:18px;align-items:start;}
+  @media(max-width:900px){.layout{grid-template-columns:1fr}}
+
+  /* nested containers */
+  .host{border:2px dashed var(--host-line);background:var(--host-bg);border-radius:16px;padding:14px;}
+  .k3s{border:2px solid var(--k3s-line);background:var(--k3s-bg);border-radius:14px;padding:12px;margin-top:10px;}
+  .ns{border:2px solid var(--ns-line);background:var(--ns-bg);border-radius:12px;padding:12px;margin-top:10px;}
+  .band{display:flex;align-items:center;gap:8px;font-weight:700;font-size:.82rem;letter-spacing:.02em;text-transform:uppercase;}
+  .host>.band{color:var(--host)} .k3s>.band{color:var(--k3s)} .ns>.band{color:var(--ns)}
+  .band .tag{font-weight:600;text-transform:none;letter-spacing:0;color:var(--muted);font-size:.8rem;}
+  .band .ico{width:20px;height:20px;flex:none}
+
+  .browser{display:flex;align-items:center;gap:10px;background:var(--panel);border:1px solid var(--line);
+    border-radius:10px;padding:10px 12px;box-shadow:var(--shadow);margin-bottom:2px;cursor:pointer;}
+  .browser:hover{border-color:var(--core)}
+  .browser .dot{width:10px;height:10px;border-radius:50%;background:#e2574c;box-shadow:16px 0 #f0b429,32px 0 #38a169;margin-right:26px;flex:none}
+  .browser small{color:var(--muted)}
+  .down{display:flex;justify-content:center;color:var(--muted);font-size:.78rem;margin:6px 0;}
+
+  .tier{margin-top:12px;border-radius:11px;padding:10px 10px 12px;border:1px solid var(--line);}
+  .tier.edge{background:var(--edge-bg)} .tier.core{background:var(--core-bg)}
+  .tier.demo{background:var(--demo-bg)} .tier.data{background:var(--data-bg)}
+  .tier > .thead{display:flex;align-items:center;gap:8px;font-weight:700;font-size:.8rem;margin-bottom:8px;}
+  .tier.edge .thead{color:var(--edge)} .tier.core .thead{color:var(--core)}
+  .tier.demo .thead{color:var(--demo)} .tier.data .thead{color:var(--data)}
+  .thead .desc{font-weight:500;color:var(--muted);font-size:.78rem;}
+
+  .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;}
+  .card{position:relative;background:var(--panel);border:1px solid var(--line);border-left:4px solid var(--core);
+    border-radius:9px;padding:9px 10px;cursor:pointer;box-shadow:var(--shadow);transition:transform .08s,border-color .12s;}
+  .card:hover{transform:translateY(-1px);}
+  .card.edge{border-left-color:var(--edge)} .card.core{border-left-color:var(--core)}
+  .card.demo{border-left-color:var(--demo)} .card.data{border-left-color:var(--data)}
+  .card .nm{font-weight:650;font-size:.84rem;padding-right:32px;word-break:break-word;line-height:1.2;}
+  .card .tech{color:var(--muted);font-size:.72rem;margin-top:2px;}
+  .card.sel{outline:2px solid var(--core);outline-offset:1px;}
+  .pod{position:absolute;top:6px;right:7px;font-size:.6rem;color:var(--muted);border:1px solid var(--line);
+    border-radius:5px;padding:0 4px;background:var(--bg);}
+
+  /* flow badges */
+  .step{position:absolute;top:-8px;left:-8px;width:22px;height:22px;border-radius:50%;background:var(--core);
+    color:#fff;font-size:.72rem;font-weight:700;display:none;align-items:center;justify-content:center;
+    box-shadow:0 2px 6px rgba(37,99,235,.5);border:2px solid var(--panel);}
+  body.flow .step{display:flex;}
+  body.flow .card:not(.instep){opacity:.45;filter:saturate(.5);}
+  body.flow .browser{outline:2px solid var(--core);}
+
+  /* info panel */
+  .info{position:sticky;top:16px;background:var(--panel);border:1px solid var(--line);border-radius:14px;
+    padding:16px;box-shadow:var(--shadow);min-height:260px;}
+  .info .kick{font-size:.72rem;text-transform:uppercase;letter-spacing:.04em;color:var(--muted);font-weight:700;}
+  .info h3{margin:4px 0 2px;font-size:1.12rem;}
+  .info .role{display:inline-block;font-size:.7rem;padding:2px 8px;border-radius:20px;background:var(--chip);color:var(--muted);margin-bottom:8px;}
+  .info p{margin:8px 0;font-size:.9rem;}
+  .info .analogy{background:var(--chip);border-radius:10px;padding:10px 12px;font-size:.85rem;color:var(--ink);}
+  .info .analogy b{color:var(--core)}
+  .hint{color:var(--muted);font-size:.82rem;}
+
+  .legend{margin-top:20px;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:14px 16px;box-shadow:var(--shadow);}
+  .legend h2{font-size:1rem;margin:0 0 10px;}
+  .concepts{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:8px;}
+  .concept{border:1px solid var(--line);border-radius:9px;padding:9px 10px;cursor:pointer;background:var(--bg);}
+  .concept:hover{border-color:var(--k3s)}
+  .concept b{font-size:.85rem;} .concept span{display:block;color:var(--muted);font-size:.76rem;margin-top:2px;}
+  footer{margin-top:22px;color:var(--muted);font-size:.78rem;text-align:center;}
+  a{color:var(--core)}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div>
+      <h1>How Easytrade runs on Kubernetes</h1>
+      <p class="sub">One AWS EC2 machine, running a small Kubernetes cluster (k3s), running the whole Easytrade app as 19 containers. Click any box to learn what it does.</p>
+    </div>
+    <div class="controls">
+      <button class="ctl" id="flowBtn" aria-pressed="false">▶ Show request flow</button>
+      <button class="ctl" id="themeBtn">🌙 Dark</button>
+    </div>
+  </header>
+
+  <div class="layout">
+    <main>
+      <!-- user browser -->
+      <div class="browser" data-id="user">
+        <span class="dot"></span>
+        <div><strong>Your friend's browser</strong> <small>&nbsp;— on his laptop, reaching the app over the internet</small></div>
+        <div class="step" data-step="1">1</div>
+      </div>
+      <div class="down">▼ &nbsp;http over SSH tunnel / NodePort&nbsp; ▼</div>
+
+      <!-- EC2 host -->
+      <section class="host" data-id="ec2">
+        <div class="band">
+          <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="12" rx="1.5"/><path d="M8 20h8M12 16v4"/></svg>
+          AWS EC2 node <span class="tag">— one Linux virtual machine in the cloud (the "node")</span>
+        </div>
+
+        <!-- k3s cluster -->
+        <section class="k3s" data-id="k3s">
+          <div class="band">
+            <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2l9 5v10l-9 5-9-5V7z"/><path d="M12 22V12M21 7l-9 5-9-5"/></svg>
+            k3s — lightweight Kubernetes <span class="tag">control plane + worker on the same box</span>
+          </div>
+
+          <!-- namespace -->
+          <section class="ns" data-id="ns">
+            <div class="band">
+              <svg class="ico" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 7h6l2 2h10v9a2 2 0 0 1-2 2H3z"/></svg>
+              Namespace: <code>easytrade</code> <span class="tag">a folder that groups all the app's pods together</span>
+            </div>
+
+            <div id="tiers"></div>
+          </section>
+        </section>
+      </section>
+
+      <div class="legend">
+        <h2>New to Kubernetes? Start here 👇</h2>
+        <div class="concepts" id="concepts"></div>
+      </div>
+    </main>
+
+    <!-- info sidebar -->
+    <aside>
+      <div class="info" id="info">
+        <div class="kick">Click anything to explore</div>
+        <h3>Easytrade on one EC2 node</h3>
+        <span class="role">overview</span>
+        <p>Easytrade is a pretend stock-trading app made of <b>19 small programs</b> (microservices) that talk to each other. Instead of running them all directly on the server, they each run inside a <b>container</b>, and Kubernetes keeps them all alive and connected.</p>
+        <div class="analogy">🧠 <b>Big picture:</b> the EC2 machine is the <b>building</b>, Kubernetes is the <b>building manager</b>, and each service is a <b>tenant</b> in its own apartment (a pod). The manager makes sure every tenant is present, healthy, and reachable.</div>
+        <p class="hint">Tip: press <b>▶ Show request flow</b> to trace what happens when your friend opens the app.</p>
+      </div>
+    </aside>
+  </div>
+
+  <footer>
+    Built as a learning aid for the Easytrade demo app · service list from the <a href="https://github.com/Dynatrace/easytrade" target="_blank" rel="noopener">Dynatrace/easytrade</a> repository.
+  </footer>
+</div>
+
+<script>
+/* ---------- data ---------- */
+const TIERS = [
+  {id:"edge", cls:"edge", label:"Edge / entry", desc:"the front door users hit"},
+  {id:"core", cls:"core", label:"Trading services", desc:"the business logic of the app"},
+  {id:"demo", cls:"demo", label:"Demo & traffic", desc:"keep the demo lively and inject faults"},
+  {id:"data", cls:"data", label:"Data & messaging", desc:"where state lives and how services talk async"}
+];
+
+const SERVICES = [
+  // edge
+  {id:"proxy", tier:"edge", name:"frontendreverseproxy", tech:"nginx", step:2,
+   role:"Reverse proxy",
+   what:"The single front door. It receives every incoming web request and forwards it to the right place — page requests go to the frontend, API calls go to the backend services.",
+   analogy:"Like a <b>receptionist</b>: everyone enters through one desk, and she points each visitor to the correct office."},
+  {id:"frontend", tier:"edge", name:"frontend", tech:"Angular + nginx", step:3,
+   role:"Web UI",
+   what:"The actual web page your friend sees and clicks — charts, buy/sell buttons, account screens. It runs in the browser but is served from here.",
+   analogy:"The <b>storefront</b> — the part customers actually look at and touch."},
+  // core
+  {id:"login", tier:"core", name:"loginservice", tech:"REST (JSON/XML)",
+   role:"Authentication",
+   what:"Checks usernames and passwords and hands out login sessions so the rest of the app knows who you are.",
+   analogy:"The <b>security guard</b> who checks your ID at the door and gives you a visitor badge."},
+  {id:"account", tier:"core", name:"accountservice",
+   role:"Accounts & balances",
+   what:"Keeps track of each user's account: cash balance, which stocks they hold, and account details.",
+   analogy:"Your <b>bank account ledger</b>."},
+  {id:"broker", tier:"core", name:"brokerservice",
+   role:"Order handling",
+   what:"Takes buy and sell requests from users and coordinates turning them into real trades.",
+   analogy:"The <b>broker on the phone</b> who takes your 'buy 10 shares' order."},
+  {id:"engine", tier:"core", name:"engine",
+   role:"Trading engine",
+   what:"The core engine that actually executes trades and moves the numbers around.",
+   analogy:"The <b>machine room</b> where the trade actually happens."},
+  {id:"offer", tier:"core", name:"offerservice",
+   role:"Instruments / offers",
+   what:"Knows which stocks and instruments are available to trade and their terms.",
+   analogy:"The <b>menu</b> of what you're allowed to buy."},
+  {id:"pricing", tier:"core", name:"pricingservice",
+   role:"Prices",
+   what:"Generates and updates the price of every instrument on a 24-hour cycle, so the market looks alive.",
+   analogy:"The <b>ticker board</b> whose numbers keep changing."},
+  {id:"calc", tier:"core", name:"calculationservice",
+   role:"Calculations",
+   what:"Does the math — totals, profit/loss, and other computed values the UI needs.",
+   analogy:"The <b>calculator</b> the other services borrow."},
+  {id:"agg", tier:"core", name:"aggregatorservice",
+   role:"Aggregator",
+   what:"Bundles data from several services into one tidy response so the frontend can show a full page in one call.",
+   analogy:"The <b>waiter</b> who collects dishes from several kitchens onto one tray."},
+  {id:"manager", tier:"core", name:"manager",
+   role:"Admin",
+   what:"An administrative/management interface for running and configuring the app.",
+   analogy:"The <b>back office</b> where staff manage things customers never see."},
+  {id:"cc", tier:"core", name:"creditcardorderservice",
+   role:"Deposits",
+   what:"Handles adding money via credit card, talking to the (simulated) external payment provider.",
+   analogy:"The <b>cashier</b> that runs your card."},
+  {id:"third", tier:"core", name:"thirdpartyservice",
+   role:"External payment (simulated)",
+   what:"Stands in for an outside credit-card processor so payments can be demoed without a real bank.",
+   analogy:"A <b>pretend Visa/Mastercard</b> for the demo."},
+  // demo
+  {id:"flag", tier:"demo", name:"featureflagservice",
+   role:"Feature flags",
+   what:"Turns features — and deliberate 'problem patterns' — on and off without redeploying anything.",
+   analogy:"A <b>panel of light switches</b> for the app's behavior."},
+  {id:"problem", tier:"demo", name:"problemoperator",
+   role:"Chaos injector",
+   what:"Reads the feature flags and deliberately breaks things (slowness, errors) so monitoring tools have something to detect.",
+   analogy:"A <b>gremlin on a leash</b> — it causes trouble on command."},
+  {id:"content", tier:"demo", name:"contentcreator",
+   role:"Content generator",
+   what:"Generates dynamic demo data so the app isn't empty.",
+   analogy:"A <b>set dresser</b> filling the stage with props."},
+  {id:"load", tier:"demo", name:"loadgenerator",
+   role:"Synthetic traffic",
+   what:"Pretends to be lots of users clicking around, so the app always shows realistic activity.",
+   analogy:"A crowd of <b>robot shoppers</b> keeping the store busy."},
+  // data
+  {id:"db", tier:"data", name:"db", tech:"Microsoft SQL Server", step:5,
+   role:"Database",
+   what:"The single source of truth. Almost every service reads and writes here to store accounts, trades, prices and more.",
+   analogy:"The <b>filing cabinet</b> every department shares."},
+  {id:"rabbit", tier:"data", name:"rabbitmq", tech:"message broker", step:5,
+   role:"Message queue",
+   what:"Lets services send messages to each other without waiting — one drops a message, another picks it up later.",
+   analogy:"The <b>mailroom</b>: leave a note, it gets delivered, no one has to stand and wait."}
+];
+
+const CONCEPTS = [
+  {id:"node", name:"Node", short:"the computer itself",
+   what:"A node is one machine that runs your containers. Here you have exactly one node: your EC2 virtual machine. Big clusters have many nodes; yours is a cluster of one.",
+   analogy:"The <b>physical building</b> everything runs inside."},
+  {id:"container", name:"Container", short:"one app, boxed up",
+   what:"A container is a lightweight package holding one service plus everything it needs to run, isolated from the others. Easytrade ships as 19 container images.",
+   analogy:"A <b>shipping container</b> — self-contained, stack them anywhere."},
+  {id:"pod", name:"Pod", short:"smallest k8s unit",
+   what:"A pod wraps a container (sometimes a few) and is the smallest thing Kubernetes runs. Each Easytrade service runs in its own pod.",
+   analogy:"An <b>apartment</b> that houses one tenant (container)."},
+  {id:"deploy", name:"Deployment", short:"keeps pods alive",
+   what:"A Deployment tells Kubernetes 'always keep N copies of this pod running.' If a pod crashes, it's recreated automatically.",
+   analogy:"The <b>building manager</b> who re-rents an apartment the moment it goes empty."},
+  {id:"svc", name:"Service (k8s)", short:"a stable address",
+   what:"Pods come and go and get new IP addresses. A Kubernetes Service gives a group of pods one steady name and address so others can always find them.",
+   analogy:"A <b>permanent phone number</b> that always reaches the right desk."},
+  {id:"ns", name:"Namespace", short:"a group/folder",
+   what:"A namespace groups related pods together. All of Easytrade lives in the 'easytrade' namespace, keeping it tidy and separate from system pods.",
+   analogy:"A <b>labeled floor</b> of the building for one company."},
+  {id:"k3s", name:"k3s", short:"tiny Kubernetes",
+   what:"k3s is a lightweight Kubernetes that runs the control plane (the brain) and the worker on one machine — perfect for a single EC2 node.",
+   analogy:"A <b>one-person branch office</b> that still does everything head office does."},
+  {id:"kubeconfig", name:"kubeconfig", short:"your access pass",
+   what:"The credentials file kubectl reads to know which cluster to talk to and how to authenticate. On k3s it starts at /etc/rancher/k3s/k3s.yaml.",
+   analogy:"The <b>keycard</b> that lets kubectl into the building."}
+];
+
+/* ---------- render ---------- */
+const tiersEl = document.getElementById("tiers");
+TIERS.forEach(t=>{
+  const wrap=document.createElement("div");
+  wrap.className="tier "+t.cls;
+  wrap.innerHTML=`<div class="thead">${t.label}<span class="desc">— ${t.desc}</span></div><div class="grid"></div>`;
+  const g=wrap.querySelector(".grid");
+  SERVICES.filter(s=>s.tier===t.id).forEach(s=>{
+    const c=document.createElement("div");
+    c.className="card "+t.cls;
+    c.dataset.id=s.id;
+    c.innerHTML=`${s.step?`<div class="step" data-step="${s.step}">${s.step}</div>`:""}
+      <span class="pod">pod</span>
+      <div class="nm">${s.name}</div>
+      ${s.tech?`<div class="tech">${s.tech}</div>`:""}`;
+    g.appendChild(c);
+  });
+  tiersEl.appendChild(wrap);
+});
+
+const conceptsEl=document.getElementById("concepts");
+CONCEPTS.forEach(c=>{
+  const el=document.createElement("div");
+  el.className="concept";
+  el.dataset.concept=c.id;
+  el.innerHTML=`<b>${c.name}</b><span>${c.short}</span>`;
+  conceptsEl.appendChild(el);
+});
+
+/* ---------- info panel ---------- */
+const info=document.getElementById("info");
+function showService(s){
+  info.innerHTML=`<div class="kick">Easytrade service</div>
+    <h3>${s.name}</h3><span class="role">${s.role}</span>
+    <p>${s.what}</p>
+    <div class="analogy">🧠 ${s.analogy}</div>
+    <p class="hint">This runs as one <b>pod</b> inside the <code>easytrade</code> namespace.</p>`;
+}
+function showConcept(c){
+  info.innerHTML=`<div class="kick">Kubernetes concept</div>
+    <h3>${c.name}</h3><span class="role">${c.short}</span>
+    <p>${c.what}</p>
+    <div class="analogy">🧠 ${c.analogy}</div>`;
+}
+const CONTAINERS={
+  user:{kick:"The user",h:"Your friend's browser",role:"outside the cluster",
+    what:"His laptop browser reaches the EC2 machine over the internet — either through an SSH tunnel or a NodePort you opened. Everything to the right happens on the server.",
+    analogy:"A <b>customer walking up</b> to the building from the street."},
+  ec2:{kick:"The machine",h:"AWS EC2 node",role:"one Linux VM",
+    what:"A single rented Linux computer in AWS. In Kubernetes language this one machine is 'the node'. Everything below runs on it.",
+    analogy:"The <b>building</b> that houses the whole operation."},
+  k3s:{kick:"The orchestrator",h:"k3s (Kubernetes)",role:"control plane + worker",
+    what:"k3s turns the single machine into a Kubernetes cluster. It schedules the 19 pods, restarts them if they die, and wires up their networking.",
+    analogy:"The <b>building manager</b> who assigns apartments and keeps everyone connected."},
+  ns:{kick:"The grouping",h:"easytrade namespace",role:"a folder for the app",
+    what:"A namespace keeps all of Easytrade's pods together and separate from Kubernetes' own system pods. You created it with --create-namespace during helm install.",
+    analogy:"A <b>labeled floor</b> reserved for one tenant company."}
+};
+function showContainer(k){
+  const c=CONTAINERS[k];
+  info.innerHTML=`<div class="kick">${c.kick}</div><h3>${c.h}</h3><span class="role">${c.role}</span>
+    <p>${c.what}</p><div class="analogy">🧠 ${c.analogy}</div>`;
+}
+
+/* ---------- interactions ---------- */
+let selected=null;
+document.body.addEventListener("click",e=>{
+  const card=e.target.closest(".card");
+  const concept=e.target.closest(".concept");
+  const browser=e.target.closest(".browser");
+  const band=e.target.closest("[data-id]");
+  if(card){
+    const s=SERVICES.find(x=>x.id===card.dataset.id);
+    if(s){select(card);showService(s);}
+    return;
+  }
+  if(concept){showConcept(CONCEPTS.find(x=>x.id===concept.dataset.concept));return;}
+  if(browser){showContainer("user");return;}
+  if(band && CONTAINERS[band.dataset.id] && !e.target.closest(".card")){
+    // only when clicking the container's own band area, not children cards
+    if(e.target.closest(".band")||band.classList.contains("browser")) showContainer(band.dataset.id);
+    else if(e.target===band) showContainer(band.dataset.id);
+    return;
+  }
+});
+// dedicated band clicks
+document.querySelectorAll(".host>.band,.k3s>.band,.ns>.band").forEach(b=>{
+  b.style.cursor="pointer";
+  b.addEventListener("click",()=>{
+    const host=b.closest("[data-id]");
+    if(host&&CONTAINERS[host.dataset.id])showContainer(host.dataset.id);
+  });
+});
+function select(card){
+  if(selected)selected.classList.remove("sel");
+  selected=card;card.classList.add("sel");
+}
+
+/* flow mode */
+const flowBtn=document.getElementById("flowBtn");
+let flowOn=false;
+flowBtn.addEventListener("click",()=>{
+  flowOn=!flowOn;
+  document.body.classList.toggle("flow",flowOn);
+  flowBtn.setAttribute("aria-pressed",flowOn);
+  flowBtn.textContent=flowOn?"■ Hide request flow":"▶ Show request flow";
+  // mark in-flow cards
+  document.querySelectorAll(".card").forEach(c=>{
+    const s=SERVICES.find(x=>x.id===c.dataset.id);
+    c.classList.toggle("instep", !!(s&&s.step));
+  });
+  if(flowOn){
+    info.innerHTML=`<div class="kick">Request flow</div><h3>What happens on a click</h3>
+      <span class="role">1 → 5</span>
+      <p><b>1.</b> Your friend's browser sends a request to the EC2 machine.</p>
+      <p><b>2.</b> The <b>reverse proxy</b> (nginx) receives it at the front door.</p>
+      <p><b>3.</b> The <b>frontend</b> serves the page; its API calls fan out to the trading services.</p>
+      <p><b>4.</b> Those services call each other through Kubernetes <b>Services</b> (stable addresses).</p>
+      <p><b>5.</b> They read/write the <b>SQL Server database</b> and pass async work through <b>RabbitMQ</b>.</p>
+      <div class="analogy">Dimmed boxes are still there — they just aren't on this particular request's path.</div>`;
+  }
+});
+
+/* theme */
+const themeBtn=document.getElementById("themeBtn");
+themeBtn.addEventListener("click",()=>{
+  const dark=document.documentElement.getAttribute("data-theme")==="dark";
+  document.documentElement.setAttribute("data-theme",dark?"light":"dark");
+  themeBtn.textContent=dark?"🌙 Dark":"☀ Light";
+});
+</script>
+</body>
+</html>
